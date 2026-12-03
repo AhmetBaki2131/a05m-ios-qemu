@@ -56,6 +56,13 @@ jobs:
           sudo make install
           sudo ldconfig
 
+      - name: Enable Simulated SEP (disable compile-time ENABLE_DATA_ENCRYPTION)
+        run: |
+          grep -rn "ENABLE_DATA_ENCRYPTION" inferno/hw inferno/include inferno/meson.build || true
+          grep -rlE "^[[:space:]]*#define[[:space:]]+ENABLE_DATA_ENCRYPTION" inferno/hw inferno/include | \
+            xargs -r sed -i -E 's|^([[:space:]]*#define[[:space:]]+ENABLE_DATA_ENCRYPTION)|// \1|'
+          grep -rn "ENABLE_DATA_ENCRYPTION" inferno/hw inferno/include || true
+
       - name: Configure and build qemu-system-aarch64 (t8030)
         run: |
           mkdir -p inferno/build
