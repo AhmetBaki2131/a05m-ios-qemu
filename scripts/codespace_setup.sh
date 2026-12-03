@@ -2,10 +2,6 @@
 set -euo pipefail
 
 # Turnkey GitHub Codespaces setup for ChefKiss Inferno QEMU + official Apple iOS 14.0 (iPhone12,1).
-# Usage:
-#   bash scripts/codespace_setup.sh --deps-only   (run automatically on Codespace creation)
-#   bash scripts/codespace_setup.sh               (download Inferno x86_64 + Apple iOS 14.0 IPSW + unpack + start noVNC)
-
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT_DIR/ios14-work"
 QEMU_DIR="$ROOT_DIR/inferno-x86_64"
@@ -15,15 +11,16 @@ IPSW_PATH="$WORK/iPhone12,1_14.0_18A373_Restore.ipsw"
 
 echo "[1/4] Installing runtime libraries + noVNC..."
 sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends \
-    libglib2.0-0t64 libpixman-1-0 libslirp0 liblzfse1 libgnutls30t64 \
-    libjpeg-turbo8 libpng16-16t64 libusb-1.0-0 liblzo2-2 libsnappy1v5 \
-    libssh-4 libzstd1 libgmp10 unzip curl ca-certificates novnc websockify
-
-if [ "${1:-}" = "--deps-only" ]; then
-    echo "Dependencies installed. Run: bash scripts/codespace_setup.sh"
-    exit 0
-fi
+PKGS=(
+    libpixman-1-0 libslirp0 liblzfse1 libjpeg-turbo8 libusb-1.0-0
+    liblzo2-2 libsnappy1v5 libssh-4 libzstd1 libgmp10
+    unzip curl ca-certificates novnc websockify
+)
+for pair in "libglib2.0-0t64:libglib2.0-0" "libgnutls30t64:libgnutls30" "libpng16-16t64:libpng16-16"; do
+    a="${pair%%:*}"; b="${pair#*:}"
+    if apt-cache show "$a" >/dev/null 2>&1; then PKGS+=("$a"); else PKGS+=("$b"); fi
+done
+sudo apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 mkdir -p "$WORK" "$QEMU_DIR"
 
@@ -52,6 +49,6 @@ echo ""
 echo "Starting noVNC on port 6080 (forwards to VNC 127.0.0.1:5900)..."
 pkill -f "websockify.*6080" 2>/dev/null || true
 nohup websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 > "$WORK/novnc.log" 2>&1 &
-echo "noVNC ready on port 6080 -> open in Codespaces Ports tab!"
-echo "To boot iOS 14:"
+echo "SETUP_DONE! noVNC ready on port 6080."
+echo "Boot command:"
 echo "  QEMU_BIN=$QEMU_DIR/bin/qemu-system-aarch64 LD_LIBRARY_PATH=$QEMU_DIR/lib IOS_RAM=4G bash scripts/boot_ios14_vnc.sh $WORK"
