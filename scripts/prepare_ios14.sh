@@ -1,40 +1,177 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unpack an official Apple iOS 14.0 (iPhone12,1 / iPhone 11) IPSW for ChefKiss Inferno (t8030).
-# Usage: ./prepare_ios14.sh /path/to/iPhone12,1_14.0_18A373_Restore.ipsw [work_dir]
+# Unpack an official Apple iOS 14.0 (iPhone12,1 / iPhone 11 / t8030) IPSW and
+# initialize the 7 Apple ANS NVMe namespace images (+ optional SEP pflash images)
+# required by ChefKiss Inferno (ChefKissInc/QEMUAppleSilicon) t8030.
+#
+# Usage:
+#   ./prepare_ios14.sh <iPhone11,8,iPhone12,1_14.0_18A373_Restore.ipsw> [work_dir]
+#
+# Optional environment overrides:
+#   QEMU_IMG        Path to qemu-img binary (falls back to truncate for raw images)
+#   NVME_ROOT_SIZE  Size of nsid=1 root NVMe raw image (default: 16G; min >= 1G)
+#   EXTRACT_ROOTFS  Set to 1 to also extract the multi-GB OS rootfs DMG (default: 0)
 
 if [ $# -lt 1 ]; then
-    echo "Usage: $0 <iPhone12,1_iOS14.ipsw> [work_dir]" >&2
+    echo "Usage: $0 <iPhone11,8,iPhone12,1_14.0_18A373_Restore.ipsw> [work_dir]" >&2
     exit 1
 fi
 
 IPSW="$1"
 WORK="${2:-$PWD/ios14-work}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+NVME_ROOT_SIZE="${NVME_ROOT_SIZE:-16G}"
+EXTRACT_ROOTFS="${EXTRACT_ROOTFS:-0}"
+
 QEMU_IMG="${QEMU_IMG:-$SCRIPT_DIR/bin/qemu-img}"
-[ -x "$QEMU_IMG" ] || QEMU_IMG="$(command -v qemu-img)"
+if [ ! -x "$QEMU_IMG" ]; then
+    QEMU_IMG="$(command -v qemu-img || true)"
+fi
 
 if [ ! -f "$IPSW" ]; then
     echo "ERROR: IPSW not found: $IPSW" >&2
     exit 1
 fi
 
-mkdir -p "$WORK/extracted"
-echo "[1/3] Extracting key boot files from IPSW..."
+if ! command -v unzip >/dev/null 2>&1; then
+    echo "ERROR: 'unzip' is required to extract the IPSW." >&2
+    exit 1
+fi
+
+create_raw_img() {
+    local path="$1"
+    local size="$2"
+    if [ -f "$path" ]; then
+        echo "  [keep]   $path ($(du -h "$path" | cut -f1))"
+        return 0
+    fi
+    if [ -n "$QEMU_IMG" ] && [ -x "$QEMU_IMG" ]; then
+        "$QEMU_IMG" create -q -f raw "$path" "$size"
+    elif command -v truncate >/dev/null 2>&1; then
+        truncate -s "$size" "$path"
+    else
+        echo "ERROR: Neither qemu-img nor truncate is available to create $path ($size)." >&2
+        exit 1
+    fi
+    echo "  [create] $path ($size, raw sparse)"
+}
+
+mkdir -p "$WORK/extracted" "$WORK/nvme" "$WORK/sep"
+
+echo "[1/5] Extracting core iPhone12,1 (n104ap / t8030) boot files from IPSW..."
 unzip -o "$IPSW" \
+    "BuildManifest.plist" \
     "kernelcache.release.iphone12b" \
+    "kernelcache.research.iphone12b" \
     "Firmware/all_flash/DeviceTree.n104ap.im4p" \
     "Firmware/all_flash/sep-firmware.n104.RELEASE.im4p" \
     "Firmware/*.dmg.trustcache" \
     -d "$WORK/extracted" || true
 
-echo "[2/3] Creating 16G NVMe qcow2 disk image (if missing)..."
-if [ ! -f "$WORK/ios14_nvme.qcow2" ]; then
-    "$QEMU_IMG" create -f qcow2 "$WORK/ios14_nvme.qcow2" 16G
+MANIFEST="$WORK/extracted/BuildManifest.plist"
+MANIFEST_ENV="$WORK/manifest_n104ap.env"
+
+echo "[2/5] Resolving n104ap (iPhone12,1) ramdisk & trustcache entries from BuildManifest.plist..."
+RESTORE_RAMDISK_REL=""
+RESTORE_TC_REL=""
+ROOTFS_DMG_REL=""
+ROOTFS_TC_REL=""
+
+if [ -f "$MANIFEST" ] && command -v python3 >/dev/null 2>&1; then
+    eval "$(python3 - "$MANIFEST" <<'PYEOF'
+import plistlib, shlex, sys
+
+with open(sys.argv[1], "rb") as f:
+    bm = plistlib.load(f)
+
+ident = None
+for bi in bm.get("BuildIdentities", []):
+    info = bi.get("Info", {})
+    board = (info.get("DeviceClass") or "").lower()
+    behavior = (info.get("RestoreBehavior") or "").lower()
+    if board == "n104ap" and behavior == "erase":
+        ident = bi
+        break
+if ident is None:
+    for bi in bm.get("BuildIdentities", []):
+        info = bi.get("Info", {})
+        if (info.get("DeviceClass") or "").lower() == "n104ap":
+            ident = bi
+            break
+
+def get_path(m, key):
+    return ((m.get(key) or {}).get("Info") or {}).get("Path", "")
+
+if ident:
+    m = ident.get("Manifest", {})
+    rd = get_path(m, "RestoreRamDisk")
+    os_dmg = get_path(m, "OS")
+    rd_tc = get_path(m, "RestoreTrustCache") or (f"Firmware/{rd}.trustcache" if rd else "")
+    os_tc = get_path(m, "StaticTrustCache") or (f"Firmware/{os_dmg}.trustcache" if os_dmg else "")
+    print(f"RESTORE_RAMDISK_REL={shlex.quote(rd)}")
+    print(f"RESTORE_TC_REL={shlex.quote(rd_tc)}")
+    print(f"ROOTFS_DMG_REL={shlex.quote(os_dmg)}")
+    print(f"ROOTFS_TC_REL={shlex.quote(os_tc)}")
+PYEOF
+)"
+else
+    echo "  NOTE: python3 or BuildManifest.plist unavailable; skipping automatic manifest lookup."
 fi
 
-echo "[3/3] Extracted files in $WORK/extracted:"
+if [ -n "$RESTORE_RAMDISK_REL" ]; then
+    echo "  Extracting n104ap RestoreRamDisk: $RESTORE_RAMDISK_REL"
+    unzip -o "$IPSW" "$RESTORE_RAMDISK_REL" -d "$WORK/extracted" || true
+fi
+
+if [ "$EXTRACT_ROOTFS" = "1" ] && [ -n "$ROOTFS_DMG_REL" ]; then
+    echo "  Extracting n104ap OS rootfs DMG: $ROOTFS_DMG_REL (this may take a while)..."
+    unzip -o "$IPSW" "$ROOTFS_DMG_REL" -d "$WORK/extracted" || true
+fi
+
+{
+    echo "# Auto-generated by prepare_ios14.sh for iPhone12,1 (n104ap / t8030)"
+    printf 'MANIFEST_RESTORE_RAMDISK=%q\n' "${RESTORE_RAMDISK_REL:+extracted/$RESTORE_RAMDISK_REL}"
+    printf 'MANIFEST_RESTORE_TRUSTCACHE=%q\n' "${RESTORE_TC_REL:+extracted/$RESTORE_TC_REL}"
+    printf 'MANIFEST_ROOTFS_DMG=%q\n' "${ROOTFS_DMG_REL:+extracted/$ROOTFS_DMG_REL}"
+    printf 'MANIFEST_ROOTFS_TRUSTCACHE=%q\n' "${ROOTFS_TC_REL:+extracted/$ROOTFS_TC_REL}"
+} > "$MANIFEST_ENV"
+
+echo "[3/5] Initializing 7 Apple ANS NVMe namespace raw images in $WORK/nvme ..."
+# Verified against ChefKissInc/Inferno hw/block/apple-silicon/ans.c, hw/nvme/ns.c,
+# hw/nvram/apple_nvram.c, and hw/arm/apple-silicon/t8030.c:
+#   nsid=1 nstype=1 : root       (>= 1 GiB required by ns.c:774)
+#   nsid=2 nstype=2 : firmware   (8M)
+#   nsid=3 nstype=3 : syscfg     (128K)
+#   nsid=4 nstype=4 : ctrl_bits  (8K)
+#   nsid=5 nstype=5 : nvram      (8K, attached as -device apple-nvram,...,id=nvram)
+#   nsid=6 nstype=6 : effaceable (4K)
+#   nsid=7 nstype=8 : panic_log  (1M, note nstype=8)
+create_raw_img "$WORK/nvme/root"       "$NVME_ROOT_SIZE"
+create_raw_img "$WORK/nvme/firmware"   "8M"
+create_raw_img "$WORK/nvme/syscfg"     "128K"
+create_raw_img "$WORK/nvme/ctrl_bits"  "8K"
+create_raw_img "$WORK/nvme/nvram"      "8K"
+create_raw_img "$WORK/nvme/effaceable" "4K"
+create_raw_img "$WORK/nvme/panic_log"  "1M"
+
+echo "[4/5] Initializing optional real-SEP pflash raw images in $WORK/sep ..."
+# Only used when BOTH SEP_ROM and decrypted SEP_FW are provided (sep.c:4339-4361).
+# Default boot uses Inferno's simulated SEP (sep-sim.c) without pflash.
+create_raw_img "$WORK/sep/sep_nvram"   "64K"
+create_raw_img "$WORK/sep/sep_ssc"     "64K"
+
+echo "[5/5] Preparation summary ($WORK):"
+echo "  Extracted files:"
 find "$WORK/extracted" -maxdepth 4 -type f -exec ls -lh {} +
 echo ""
-echo "Next: place your root_ticket.der / static_tc / ramdisk or rootfs in $WORK and run boot_ios14_vnc.sh"
+echo "  NVMe namespace images:"
+ls -lh "$WORK/nvme"
+echo ""
+echo "Next steps:"
+echo "  1. Place your AP Ticket at: $WORK/root_ticket.der (required for restore / iOS boot)"
+echo "  2. (Optional, real SEP only) Place AppleSEPROM-Cebu-B1 and decrypted SEPFW in $WORK/sep/"
+echo "     and set SEP_ROM & SEP_FW. Otherwise simulated SEP is used automatically."
+echo "  3. Ramdisk restore boot: ./boot_ios14_vnc.sh \"$WORK\" --restore"
+echo "  4. Normal NVMe boot:     ./boot_ios14_vnc.sh \"$WORK\" --normal"
+echo "  See scripts/ios14_t8030_guide.md for full details."
