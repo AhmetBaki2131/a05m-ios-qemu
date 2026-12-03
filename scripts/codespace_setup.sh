@@ -10,6 +10,8 @@ IPSW_SHA1="9d9bc29986dd302e26ccbf9cba069262bd3b2295"
 IPSW_PATH="$WORK/iPhone12,1_14.0_18A373_Restore.ipsw"
 
 echo "[1/4] Installing runtime libraries + noVNC..."
+# Remove stale Yarn APT repo shipped in universal:2-linux (expired GPG key)
+sudo rm -f /etc/apt/sources.list.d/yarn.list
 sudo apt-get update -y
 PKGS=(
     libpixman-1-0 libslirp0 liblzfse1 libjpeg-turbo8 libusb-1.0-0
