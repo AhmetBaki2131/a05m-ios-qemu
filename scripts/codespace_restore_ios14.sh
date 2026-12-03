@@ -290,8 +290,8 @@ download_if_missing "${ALPINE_NETBOOT_BASE}/modloop-lts"   "$COMPANION_DIR/modlo
 OVL_TMP="$(mktemp -d)"
 mkdir -p "$OVL_TMP/etc/apk" "$OVL_TMP/etc/local.d" "$OVL_TMP/etc/runlevels/default"
 cat > "$OVL_TMP/etc/apk/repositories" <<EOF
-https://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main
-https://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/community
+http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main
+http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/community
 EOF
 
 cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
@@ -431,7 +431,7 @@ log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-tcp-remote 127.0.0.1:
     -nographic \
     -kernel "$COMPANION_DIR/vmlinuz-lts" \
     -initrd "$COMPANION_DIR/initramfs-lts" \
-    -append "console=ttyAMA0 ip=dhcp alpine_repo=https://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
+    -append "console=ttyAMA0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
     -device virtio-net-pci,netdev=net0 \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
     -device usb-ehci,id=ehci \
