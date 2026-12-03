@@ -85,11 +85,12 @@ jobs:
 
       - name: Verify t8030 machine target and package bundle
         run: |
-          mkdir -p out/bin out/lib out/share/qemu
+          mkdir -p out/bin out/lib out/share/qemu out/share/icons/hicolor/512x512/apps
           cp inferno/build/qemu-system-aarch64 out/bin/
           cp inferno/build/qemu-img out/bin/
           cp -a /usr/local/lib/libnettle.so* /usr/local/lib/libhogweed.so* out/lib/ 2>/dev/null || true
           cp -a inferno/pc-bios/efi-*.rom inferno/pc-bios/keymaps out/share/qemu/ 2>/dev/null || true
+          cp inferno/ui/icons/CKQEMUBootSplash_512x512@2x.png out/share/icons/hicolor/512x512/apps/CKQEMUBootSplash@2x.png
           cp repo/scripts/*.sh out/
           chmod +x out/bin/* out/*.sh
 
