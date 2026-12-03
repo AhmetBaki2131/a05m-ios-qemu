@@ -1,0 +1,104 @@
+name: Build ChefKiss Inferno QEMU (ARM64 + x86_64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Inferno QEMU (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: linux-arm64
+            runner: ubuntu-24.04-arm
+          - arch: linux-x86_64
+            runner: ubuntu-24.04
+
+    steps:
+      - name: Checkout a05m-ios-qemu
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Clone ChefKissInc/QEMUAppleSilicon (Inferno)
+        run: |
+          git clone --depth=1 https://github.com/ChefKissInc/QEMUAppleSilicon.git inferno
+          git -C inferno submodule update --init --recursive --depth=1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            build-essential libtool ninja-build pkg-config device-tree-compiler \
+            libglib2.0-dev gnutls-bin libjpeg-turbo8-dev libpng-dev libslirp-dev \
+            libssh-dev libusb-1.0-0-dev liblzo2-dev libncurses-dev libpixman-1-dev \
+            libsnappy-dev zstd libgnutls28-dev libgmp-dev lzfse liblzfse-dev \
+            python3-pip python3-venv
+          python3 -m venv "$HOME/.venv"
+          "$HOME/.venv/bin/pip" install --upgrade meson
+
+      - name: Build and install nettle 3.10.2
+        run: |
+          wget -q https://ftpmirror.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz
+          echo "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5  nettle-3.10.2.tar.gz" | sha256sum -c -
+          tar -xf nettle-3.10.2.tar.gz
+          cd nettle-3.10.2
+          ./configure --prefix=/usr/local --libdir=/usr/local/lib
+          make -j"$(nproc)"
+          sudo make install
+          sudo ldconfig
+
+      - name: Configure and build qemu-system-aarch64 (t8030)
+        run: |
+          mkdir -p inferno/build
+          cd inferno/build
+          export PATH="$HOME/.venv/bin:$PATH"
+          export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
+          ../configure \
+            --target-list=aarch64-softmmu \
+            --disable-guest-agent \
+            --disable-docs \
+            --disable-gtk \
+            --disable-sdl \
+            --enable-vnc \
+            --enable-vnc-jpeg \
+            --enable-slirp \
+            --enable-lzfse \
+            --enable-nettle \
+            --enable-gnutls \
+            --disable-werror
+          make -j"$(nproc)" qemu-system-aarch64 qemu-img
+
+      - name: Verify t8030 machine target and package bundle
+        run: |
+          mkdir -p out/bin out/lib out/share/qemu
+          cp inferno/build/qemu-system-aarch64 out/bin/
+          cp inferno/build/qemu-img out/bin/
+          cp -a /usr/local/lib/libnettle.so* /usr/local/lib/libhogweed.so* out/lib/ 2>/dev/null || true
+          cp -a inferno/pc-bios/efi-*.rom inferno/pc-bios/keymaps out/share/qemu/ 2>/dev/null || true
+          cp repo/scripts/*.sh out/
+          chmod +x out/bin/* out/*.sh
+
+          LD_LIBRARY_PATH="$PWD/out/lib" out/bin/qemu-system-aarch64 --version
+          LD_LIBRARY_PATH="$PWD/out/lib" out/bin/qemu-system-aarch64 -M help | grep -i t8030
+
+          tar -czf "inferno-qemu-${{ matrix.arch }}.tar.gz" -C out .
+          sha256sum "inferno-qemu-${{ matrix.arch }}.tar.gz" > "inferno-qemu-${{ matrix.arch }}.tar.gz.sha256"
+          ls -lh "inferno-qemu-${{ matrix.arch }}.tar.gz"
+
+      - name: Upload Inferno QEMU bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: inferno-qemu-${{ matrix.arch }}
+          path: |
+            inferno-qemu-${{ matrix.arch }}.tar.gz
+            inferno-qemu-${{ matrix.arch }}.tar.gz.sha256
+          retention-days: 30
