@@ -292,6 +292,7 @@ mkdir -p "$OVL_TMP/etc/apk" "$OVL_TMP/etc/local.d" "$OVL_TMP/etc/runlevels/defau
 cat > "$OVL_TMP/etc/apk/repositories" <<EOF
 http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main
 http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/community
+@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing
 EOF
 
 cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
@@ -299,7 +300,7 @@ cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
 set -eu
 modprobe ehci_pci 2>/dev/null || true
 modprobe ehci_hcd 2>/dev/null || true
-apk add --no-cache usbmuxd socat usbutils >/dev/ttyAMA0 2>&1
+apk add --no-cache usbmuxd@testing socat usbutils >/dev/ttyAMA0 2>&1
 mkdir -p /var/run /var/lib/lockdown
 USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
 i=0
