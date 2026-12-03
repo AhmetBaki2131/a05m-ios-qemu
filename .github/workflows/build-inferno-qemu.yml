@@ -65,7 +65,6 @@ jobs:
           ../configure \
             --target-list=aarch64-softmmu \
             --disable-guest-agent \
-            --disable-docs \
             --disable-gtk \
             --disable-sdl \
             --enable-vnc \
