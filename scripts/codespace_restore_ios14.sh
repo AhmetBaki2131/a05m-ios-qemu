@@ -298,8 +298,8 @@ EOF
 cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
 #!/bin/sh
 set -eu
-modprobe ehci_pci 2>/dev/null || true
-modprobe ehci_hcd 2>/dev/null || true
+modprobe xhci_pci 2>/dev/null || true
+modprobe xhci_hcd 2>/dev/null || true
 apk add --no-cache usbmuxd@edgec socat usbutils >/dev/ttyAMA0 2>&1
 mkdir -p /var/run /var/lib/lockdown
 USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
@@ -435,8 +435,8 @@ log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-tcp-remote 127.0.0.1:
     -append "console=ttyAMA0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
     -device virtio-net-pci,netdev=net0 \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
-    -device usb-ehci,id=ehci \
-    -device "usb-tcp-remote,conn-type=ipv4,conn-addr=127.0.0.1,conn-port=${USB_TCP_PORT},bus=ehci.0" \
+    -device qemu-xhci,id=xhci \
+    -device "usb-tcp-remote,conn-type=ipv4,conn-addr=127.0.0.1,conn-port=${USB_TCP_PORT},bus=xhci.0" \
     >"$WORK/companion.log" 2>&1 &
 COMPANION_PID=$!
 
