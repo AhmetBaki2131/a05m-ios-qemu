@@ -80,6 +80,7 @@ IOS_SMP="${IOS_SMP:-4}"
 ECID="${ECID:-0x1122334455667788}"
 USB_TCP_PORT="${USB_TCP_PORT:-8030}"
 TSS_PORT="${TSS_PORT:-8031}"
+TSS_PROXY_PORT="${TSS_PROXY_PORT:-8033}"
 HTTP_PORT="${HTTP_PORT:-8032}"
 USBMUXD_TCP_PORT="${USBMUXD_TCP_PORT:-27015}"
 SEP_KEY="${SEP_KEY:-}"
@@ -363,6 +364,7 @@ rm -rf "$OVL_TMP"
 # ---------------------------------------------------------------------------
 HTTP_PID=""
 TSS_PID=""
+TSS_PROXY_PID=""
 COMPANION_PID=""
 IOS_PID=""
 CLEANED_UP=0
@@ -373,13 +375,13 @@ cleanup() {
     fi
     CLEANED_UP=1
     log "Stopping background restore services..."
-    for pid in "$IOS_PID" "$COMPANION_PID" "$TSS_PID" "$HTTP_PID"; do
+    for pid in "$IOS_PID" "$COMPANION_PID" "$TSS_PROXY_PID" "$TSS_PID" "$HTTP_PID"; do
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid" 2>/dev/null || true
         fi
     done
     sleep 1
-    for pid in "$IOS_PID" "$COMPANION_PID" "$TSS_PID" "$HTTP_PID"; do
+    for pid in "$IOS_PID" "$COMPANION_PID" "$TSS_PROXY_PID" "$TSS_PID" "$HTTP_PID"; do
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
             kill -9 "$pid" 2>/dev/null || true
         fi
@@ -453,13 +455,63 @@ python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$COMPANION_DIR
 HTTP_PID=$!
 wait_tcp_port 127.0.0.1 "$HTTP_PORT" 15 "Alpine HTTP server"
 
-log "[2/5] Starting SimulatedSigningServer on 127.0.0.1:${TSS_PORT}..."
+log "[2/5] Starting SimulatedSigningServer on 127.0.0.1:${TSS_PORT} + caching ticket proxy on 127.0.0.1:${TSS_PROXY_PORT}..."
 (
     cd "$TSS_DIR"
     exec SimulatedSigningServer 127.0.0.1 "$TSS_PORT"
 ) >"$WORK/tss.log" 2>&1 &
 TSS_PID=$!
 wait_tcp_port 127.0.0.1 "$TSS_PORT" 15 "SimulatedSigningServer"
+
+python3 - "$TSS_PORT" "$TSS_PROXY_PORT" "$TSS_DIR" "$WORK/root_ticket.der" >"$WORK/tss_proxy.log" 2>&1 <<'PYEOF' &
+import hashlib, http.server, plistlib, sys, urllib.request
+from pathlib import Path
+
+UPSTREAM = f"http://127.0.0.1:{sys.argv[1]}"
+LISTEN_PORT = int(sys.argv[2])
+CACHE_DIR = Path(sys.argv[3]) / "cache"
+TICKET_OUT = Path(sys.argv[4])
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length > 0 else b""
+        key = hashlib.sha256(body).hexdigest()
+        cache_file = CACHE_DIR / f"{key}.bin"
+        if cache_file.exists():
+            resp = cache_file.read_bytes()
+        else:
+            req = urllib.request.Request(
+                UPSTREAM + self.path,
+                data=body,
+                headers={"Content-Type": self.headers.get("Content-Type", "text/xml; charset=\"utf-8\"")},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as r:
+                resp = r.read()
+            cache_file.write_bytes(resp)
+            if not TICKET_OUT.exists() and b"REQUEST_STRING=" in resp:
+                try:
+                    pl = plistlib.loads(resp.split(b"REQUEST_STRING=", 1)[1])
+                    t = pl.get("ApImg4Ticket")
+                    if isinstance(t, (bytes, bytearray)) and len(t) > 64:
+                        TICKET_OUT.write_bytes(t)
+                        print(f"[tss-proxy] Saved root_ticket.der ({len(t)} bytes, sha384={hashlib.sha384(t).hexdigest().upper()})", flush=True)
+                except Exception as e:
+                    print(f"[tss-proxy] Ticket parse warning: {e}", flush=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+    def log_message(self, fmt, *args):
+        print(f"[tss-proxy] {fmt % args}", flush=True)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", LISTEN_PORT), Handler).serve_forever()
+PYEOF
+TSS_PROXY_PID=$!
+wait_tcp_port 127.0.0.1 "$TSS_PROXY_PORT" 15 "TSS caching proxy"
 
 # ---------------------------------------------------------------------------
 # Step 2: Start Alpine ARM64 companion VM (usb-tcp-remote UNIX socket + xHCI)
@@ -523,42 +575,67 @@ grep -q "USBMUXD_BRIDGE_READY" "$WORK/companion.log" 2>/dev/null \
 # ---------------------------------------------------------------------------
 # Step 3: Boot Inferno t8030 iOS 14.0 in --restore mode attached to USB-TCP
 # ---------------------------------------------------------------------------
-log "[4/5] Booting Inferno t8030 iOS 14.0 (--restore) with USB-TCP -> unix:${USB_SOCK}..."
-: > "$WORK/ios_restore_vm.log"
-QEMU_BIN="$QEMU_BIN" \
-IOS_RAM="$IOS_RAM" \
-IOS_SMP="$IOS_SMP" \
-ECID="$ECID" \
-USB_CONN_TYPE="unix" \
-USB_CONN_ADDR="$USB_SOCK" \
-USB_CONN_PORT="" \
-bash "$ROOT_DIR/scripts/boot_ios14_vnc.sh" --restore "$WORK" \
-    >"$WORK/ios_restore_vm.log" 2>&1 &
-IOS_PID=$!
+start_ios_restore_vm() {
+    log "[4/5] Booting Inferno t8030 iOS 14.0 (--restore) with USB-TCP -> unix:${USB_SOCK} (ticket=$([ -f "$WORK/root_ticket.der" ] && echo "present" || echo "none"))..."
+    : > "$WORK/ios_restore_vm.log"
+    QEMU_BIN="$QEMU_BIN" \
+    IOS_RAM="$IOS_RAM" \
+    IOS_SMP="$IOS_SMP" \
+    ECID="$ECID" \
+    USB_CONN_TYPE="unix" \
+    USB_CONN_ADDR="$USB_SOCK" \
+    USB_CONN_PORT="" \
+    bash "$ROOT_DIR/scripts/boot_ios14_vnc.sh" --restore "$WORK" \
+        >"$WORK/ios_restore_vm.log" 2>&1 &
+    IOS_PID=$!
 
-log "Waiting for iOS 14.0 restored_external to enumerate via usbmuxd (timeout ${RESTORE_TIMEOUT}s)..."
-ELAPSED=0
-DEVICE_READY=0
-while [ "$ELAPSED" -lt "$RESTORE_TIMEOUT" ]; do
-    if ! kill -0 "$IOS_PID" 2>/dev/null; then
-        tail -n 40 "$WORK/ios_restore_vm.log" >&2 || true
-        die "iOS 14.0 restore VM exited before idevicerestore could connect."
+    log "Waiting for iOS 14.0 restored_external to enumerate via usbmuxd (timeout ${RESTORE_TIMEOUT}s)..."
+    local elapsed=0
+    local ready=0
+    while [ "$elapsed" -lt "$RESTORE_TIMEOUT" ]; do
+        if ! kill -0 "$IOS_PID" 2>/dev/null; then
+            tail -n 40 "$WORK/ios_restore_vm.log" >&2 || true
+            die "iOS 14.0 restore VM exited before idevicerestore could connect."
+        fi
+        local udids
+        udids="$(USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" idevice_id -l 2>/dev/null || true)"
+        if [ -n "$udids" ]; then
+            log "Detected emulated iOS device via usbmuxd: $udids (elapsed ${elapsed}s)."
+            ready=1
+            break
+        fi
+        if [ $((elapsed % 15)) -eq 0 ] && [ "$elapsed" -gt 0 ]; then
+            log "  waiting for restored_external USB attach (${elapsed}s/${RESTORE_TIMEOUT}s)..."
+        fi
+        sleep 3
+        elapsed=$((elapsed + 3))
+    done
+    if [ "$ready" -ne 1 ]; then
+        log "WARNING: idevice_id -l did not return a UDID within ${RESTORE_TIMEOUT}s; attempting idevicerestore anyway..."
     fi
-    UDIDS="$(USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" idevice_id -l 2>/dev/null || true)"
-    if [ -n "$UDIDS" ]; then
-        log "Detected emulated iOS device via usbmuxd: $UDIDS (elapsed ${ELAPSED}s)."
-        DEVICE_READY=1
-        break
-    fi
-    if [ $((ELAPSED % 15)) -eq 0 ] && [ "$ELAPSED" -gt 0 ]; then
-        log "  waiting for restored_external USB attach (${ELAPSED}s/${RESTORE_TIMEOUT}s)..."
-    fi
+}
+
+start_ios_restore_vm
+
+# If root_ticket.der does not exist yet, fetch it once via idevicerestore -t (cached by TSS proxy),
+# then reboot the iOS VM so t8030.c injects its SHA2-384 hash into device-tree ticket_hash!
+if [ ! -f "$WORK/root_ticket.der" ]; then
+    log "Generating root_ticket.der via SimulatedSigningServer (idevicerestore -t)..."
+    USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" \
+        idevicerestore -t --erase --restore-mode --dev-as-ap \
+        -i "$ECID" -s "http://127.0.0.1:${TSS_PROXY_PORT}/" "$IPSW_PATH" \
+        >"$WORK/idevicerestore_shsh.log" 2>&1 || true
+    [ -f "$WORK/root_ticket.der" ] || {
+        tail -n 30 "$WORK/idevicerestore_shsh.log" >&2 || true
+        tail -n 20 "$WORK/tss_proxy.log" >&2 || true
+        die "Failed to generate $WORK/root_ticket.der from SimulatedSigningServer."
+    }
+    log "Generated $WORK/root_ticket.der ($(wc -c < "$WORK/root_ticket.der") bytes). Rebooting iOS VM with ticket..."
+    kill "$IOS_PID" 2>/dev/null || true
+    wait "$IOS_PID" 2>/dev/null || true
+    IOS_PID=""
     sleep 3
-    ELAPSED=$((ELAPSED + 3))
-done
-
-if [ "$DEVICE_READY" -ne 1 ]; then
-    log "WARNING: idevice_id -l did not return a UDID within ${RESTORE_TIMEOUT}s; attempting idevicerestore anyway..."
+    start_ios_restore_vm
 fi
 
 # ---------------------------------------------------------------------------
@@ -572,7 +649,7 @@ RESTORE_CMD=(
     --restore-mode
     --dev-as-ap
     -i "$ECID"
-    -s "http://127.0.0.1:${TSS_PORT}/"
+    -s "http://127.0.0.1:${TSS_PROXY_PORT}/"
 )
 if [ -n "$SEP_KEY" ]; then
     RESTORE_CMD+=(--sep-key "$SEP_KEY")
