@@ -477,8 +477,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length) if length > 0 else b""
-        key = hashlib.sha256(body).hexdigest()
-        cache_file = CACHE_DIR / f"{key}.bin"
+        if b"@ApImg4Ticket" in body:
+            cache_file = CACHE_DIR / "ap_ticket.bin"
+        else:
+            cache_file = CACHE_DIR / f"{hashlib.sha256(body).hexdigest()}.bin"
         if cache_file.exists():
             resp = cache_file.read_bytes()
         else:
@@ -617,9 +619,11 @@ start_ios_restore_vm() {
 
 start_ios_restore_vm
 
-# If root_ticket.der does not exist yet, fetch it once via idevicerestore -t (cached by TSS proxy),
-# then reboot the iOS VM so t8030.c injects its SHA2-384 hash into device-tree ticket_hash!
-if [ ! -f "$WORK/root_ticket.der" ]; then
+# If root_ticket.der does not exist yet (or cached ap_ticket.bin is missing), fetch it once
+# via idevicerestore -t (cached by TSS proxy), then reboot the iOS VM so t8030.c injects its
+# exact SHA2-384 hash into device-tree ticket_hash!
+if [ ! -f "$WORK/root_ticket.der" ] || [ ! -f "$TSS_DIR/cache/ap_ticket.bin" ]; then
+    rm -f "$WORK/root_ticket.der" "$TSS_DIR/cache/ap_ticket.bin"
     log "Generating root_ticket.der via SimulatedSigningServer (idevicerestore -t)..."
     USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" \
         idevicerestore -t --erase --restore-mode --dev-as-ap \
