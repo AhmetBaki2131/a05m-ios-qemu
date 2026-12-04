@@ -76,7 +76,7 @@ QEMU_BIN="${QEMU_BIN:-$QEMU_DIR/bin/qemu-system-aarch64}"
 DOCKER_IMAGE="${DOCKER_IMAGE:-inferno-u24-restore}"
 
 IOS_RAM="${IOS_RAM:-4G}"
-IOS_SMP="${IOS_SMP:-4}"
+IOS_SMP="${IOS_SMP:-2}"
 ECID="${ECID:-0x1122334455667788}"
 USB_TCP_PORT="${USB_TCP_PORT:-8030}"
 TSS_PORT="${TSS_PORT:-8031}"
@@ -525,8 +525,8 @@ log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-ehci + unix:$USB_SOCK
 "$QEMU_BIN" \
     -M virt \
     -cpu cortex-a57 \
-    -smp 2 \
-    -m 1G \
+    -smp 1 \
+    -m 512M \
     -nographic \
     -kernel "$COMPANION_DIR/vmlinuz-lts" \
     -initrd "$COMPANION_DIR/initramfs-lts" \
@@ -669,7 +669,7 @@ USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" \
 if [ "$RESTORE_RC" -ne 0 ]; then
     # If restore already reached >= 90% (post-ASR firmware/SEP stage), give restored_external
     # up to 180s to finish creating Data volume / setting auto-boot=true instead of killing QEMU immediately!
-    if grep -q "update_sep returned: success\|ramrod_display_set_granular_progress_forced: 9" "$WORK/ios_restore_vm.log" 2>/dev/null; then
+    if grep -qE "update_sep returned: success|ramrod_display_set_granular_progress_forced: 9[0-9]\." "$WORK/ios_restore_vm.log" 2>/dev/null; then
         log "WARNING: idevicerestore exited ($RESTORE_RC) after >=90% progress; waiting up to 180s for iOS VM to finish Data volume & exit cleanly..."
         WAIT_LATE=0
         while [ "$WAIT_LATE" -lt 180 ] && kill -0 "$IOS_PID" 2>/dev/null; do
