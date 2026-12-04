@@ -172,8 +172,11 @@ if [ "$IN_CONTAINER" -eq 0 ] && [ "$HOST_CODENAME" != "noble" ]; then
         "$ROOT_DIR"/*) CONT_WORK="/repo/${WORK#"$ROOT_DIR"/}" ;;
         *) die "Work dir ($WORK) must be inside $ROOT_DIR when using Docker." ;;
     esac
+    KVM_ARGS=()
+    [ -e /dev/kvm ] && KVM_ARGS+=(--device /dev/kvm)
     log "Re-launching restore workflow inside Docker container '$DOCKER_IMAGE' (--net=host)..."
     exec docker run --rm --net=host \
+        "${KVM_ARGS[@]}" \
         -v "$ROOT_DIR:/repo" \
         -e "QEMU_DIR=/repo/inferno-x86_64" \
         -e "IOS_RAM=$IOS_RAM" \
@@ -308,9 +311,19 @@ fi
 export LD_LIBRARY_PATH="$QEMU_DIR/lib:${LD_LIBRARY_PATH:-}"
 
 # ---------------------------------------------------------------------------
-# Prepare tiny Alpine ARM64 companion VM (usb-tcp-remote + usbmuxd + socat)
+# Prepare tiny Alpine companion VM (prefers x86_64 if qemu-system-x86_64 exists)
 # ---------------------------------------------------------------------------
-COMPANION_DIR="$WORK/companion-alpine"
+QEMU_X86_BIN="$QEMU_DIR/bin/qemu-system-x86_64"
+if [ -x "$QEMU_X86_BIN" ]; then
+    COMPANION_ARCH="x86_64"
+    COMPANION_CONSOLE="ttyS0"
+    COMPANION_DIR="$WORK/companion-alpine-x86_64"
+else
+    COMPANION_ARCH="aarch64"
+    COMPANION_CONSOLE="ttyAMA0"
+    COMPANION_DIR="$WORK/companion-alpine"
+fi
+ALPINE_NETBOOT_BASE="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/releases/${COMPANION_ARCH}/netboot"
 TSS_DIR="$WORK/tss"
 mkdir -p "$COMPANION_DIR" "$TSS_DIR"
 
@@ -343,7 +356,7 @@ cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
 set -eu
 modprobe ehci_pci 2>/dev/null || true
 modprobe ehci_hcd 2>/dev/null || true
-apk add --no-cache usbmuxd@edgec socat usbutils >/dev/ttyAMA0 2>&1
+apk add --no-cache usbmuxd@edgec socat usbutils >/dev/console 2>&1
 mkdir -p /var/run /var/lib/lockdown
 USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
 i=0
@@ -352,7 +365,7 @@ while [ ! -S /var/run/usbmuxd ] && [ "$i" -lt 30 ]; do
     i=$((i + 1))
 done
 socat TCP-LISTEN:27015,reuseaddr,fork UNIX-CONNECT:/var/run/usbmuxd >/var/log/socat.log 2>&1 &
-echo "USBMUXD_BRIDGE_READY" >/dev/ttyAMA0
+echo "USBMUXD_BRIDGE_READY" >/dev/console
 EOF
 chmod +x "$OVL_TMP/etc/local.d/usbmuxd-bridge.start"
 ln -sf /etc/init.d/local "$OVL_TMP/etc/runlevels/default/local"
@@ -516,26 +529,45 @@ TSS_PROXY_PID=$!
 wait_tcp_port 127.0.0.1 "$TSS_PROXY_PORT" 15 "TSS caching proxy"
 
 # ---------------------------------------------------------------------------
-# Step 2: Start Alpine ARM64 companion VM (usb-tcp-remote UNIX socket + xHCI)
+# Step 2: Start Alpine companion VM (x86_64 if available, else aarch64)
 # ---------------------------------------------------------------------------
 USB_SOCK="$WORK/usb.sock"
 rm -f "$USB_SOCK"
-log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-ehci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
+log "[3/5] Starting Alpine ${COMPANION_ARCH} USB-TCP companion VM (usb-ehci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
 : > "$WORK/companion.log"
-"$QEMU_BIN" \
-    -M virt \
-    -cpu cortex-a57 \
-    -smp 1 \
-    -m 512M \
-    -nographic \
-    -kernel "$COMPANION_DIR/vmlinuz-lts" \
-    -initrd "$COMPANION_DIR/initramfs-lts" \
-    -append "console=ttyAMA0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
-    -device virtio-net-pci,netdev=net0 \
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
-    -device usb-ehci,id=ehci \
-    -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=ehci.0" \
-    >"$WORK/companion.log" 2>&1 &
+if [ "$COMPANION_ARCH" = "x86_64" ]; then
+    COMP_ACCEL="tcg"
+    [ -r /dev/kvm ] && [ -w /dev/kvm ] && COMP_ACCEL="kvm:tcg"
+    "$QEMU_X86_BIN" \
+        -M q35 \
+        -accel "$COMP_ACCEL" \
+        -smp 1 \
+        -m 512M \
+        -nographic \
+        -kernel "$COMPANION_DIR/vmlinuz-lts" \
+        -initrd "$COMPANION_DIR/initramfs-lts" \
+        -append "console=${COMPANION_CONSOLE} ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
+        -device virtio-net-pci,netdev=net0 \
+        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
+        -device usb-ehci,id=ehci \
+        -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=ehci.0" \
+        >"$WORK/companion.log" 2>&1 &
+else
+    "$QEMU_BIN" \
+        -M virt \
+        -cpu cortex-a57 \
+        -smp 1 \
+        -m 512M \
+        -nographic \
+        -kernel "$COMPANION_DIR/vmlinuz-lts" \
+        -initrd "$COMPANION_DIR/initramfs-lts" \
+        -append "console=${COMPANION_CONSOLE} ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
+        -device virtio-net-pci,netdev=net0 \
+        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
+        -device usb-ehci,id=ehci \
+        -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=ehci.0" \
+        >"$WORK/companion.log" 2>&1 &
+fi
 COMPANION_PID=$!
 
 # Wait for UNIX socket without connecting so usb-tcp-remote does not see a spurious attach/detach
