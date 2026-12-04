@@ -250,6 +250,48 @@ ensure_native_toolchain() {
 
 ensure_native_toolchain
 
+# Ensure idevicerestore supplies fallback zero ApNonce/SepNonce when already in _MODE_RESTORE
+# (libtatsu requires ApNonce in TSS requests even when using SimulatedSigningServer with --restore-mode).
+ensure_restore_mode_nonce_patch() {
+    local cached_bin="$WORK/idevicerestore-restore-nonce"
+    if [ -x "$cached_bin" ]; then
+        cp -f "$cached_bin" /usr/local/bin/idevicerestore
+        chmod +x /usr/local/bin/idevicerestore
+        return 0
+    fi
+    if grep -a -q "Using fallback zero ApNonce" "$(command -v idevicerestore)" 2>/dev/null; then
+        return 0
+    fi
+    log "Patching idevicerestore with _MODE_RESTORE fallback ApNonce/SepNonce..."
+    local tmpd
+    tmpd="$(mktemp -d)"
+    export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    git clone --depth=1 https://github.com/VisualEhrmanntraut/idevicerestore.git "$tmpd/idevicerestore"
+    python3 - "$tmpd/idevicerestore/src/idevicerestore.c" <<'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+ap_old = '\tdefault:\n\t\tlogger(LL_INFO, "Getting ApNonce failed\\n");'
+ap_new = '\tcase _MODE_RESTORE:\n\t\tlogger(LL_INFO, "Using fallback zero ApNonce in Restore mode... ");\n\t\t*nonce_size = 32;\n\t\t*nonce = (unsigned char*)calloc(1, *nonce_size);\n\t\tbreak;\n' + ap_old
+sep_old = '\tdefault:\n\t\tlogger(LL_INFO, "Getting SepNonce failed\\n");'
+sep_new = '\tcase _MODE_RESTORE:\n\t\tlogger(LL_INFO, "Using fallback zero SepNonce in Restore mode... ");\n\t\t*nonce_size = 20;\n\t\t*nonce = (unsigned char*)calloc(1, *nonce_size);\n\t\tbreak;\n' + sep_old
+assert ap_old in src and sep_old in src, "Failed to locate ApNonce/SepNonce switch blocks"
+p.write_text(src.replace(ap_old, ap_new, 1).replace(sep_old, sep_new, 1), encoding="utf-8")
+PYEOF
+    (
+        cd "$tmpd/idevicerestore"
+        ./autogen.sh
+        make -j"$(nproc)"
+        make install
+    )
+    mkdir -p "$WORK"
+    cp -f /usr/local/bin/idevicerestore "$cached_bin"
+    rm -rf "$tmpd"
+}
+
+ensure_restore_mode_nonce_patch
+
 if [ "$BUILD_ONLY" -eq 1 ]; then
     log "Build-only complete."
     exit 0
