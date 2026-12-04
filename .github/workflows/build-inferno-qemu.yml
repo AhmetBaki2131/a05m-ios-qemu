@@ -63,18 +63,31 @@ jobs:
             xargs -r sed -i -E 's|^([[:space:]]*#define[[:space:]]+ENABLE_DATA_ENCRYPTION)|// \1|'
           grep -rn "ENABLE_DATA_ENCRYPTION" inferno/hw inferno/include || true
 
-      - name: Disable EHCI MMIO reentrancy guard for usb-tcp-remote on ARM64 virt
+      - name: Disable EHCI MMIO reentrancy guard & fix EINTR disconnects in dev-tcp-remote.c
         run: |
           python3 - <<'PYEOF'
           from pathlib import Path
+
+          # 1. Disable EHCI MMIO reentrancy guard for usb-tcp-remote
           p = Path("inferno/hw/usb/hcd-ehci.c")
           src = p.read_text(encoding="utf-8")
           needle = '    memory_region_init_io(&s->mem_ports, OBJECT(dev), &ehci_mmio_port_ops, s,\n                          "ports", 4 * s->portnr);'
           assert needle in src, "usb_ehci_init anchor not found in hcd-ehci.c"
           patch = needle + '\n    s->mem_caps.disable_reentrancy_guard = true;\n    s->mem_opreg.disable_reentrancy_guard = true;\n    s->mem_ports.disable_reentrancy_guard = true;'
           p.write_text(src.replace(needle, patch, 1), encoding="utf-8")
+
+          # 2. Retry recv()/send() on EINTR in dev-tcp-remote.c (prevents random USB disconnects during restore)
+          p2 = Path("inferno/hw/usb/dev-tcp-remote.c")
+          src2 = p2.read_text(encoding="utf-8")
+          r_old = '        ret = recv(s->fd, buffer + n, length - n, 0);\n        if (ret <= 0) {'
+          r_new = '        ret = recv(s->fd, buffer + n, length - n, 0);\n        if (ret < 0 && errno == EINTR) {\n            continue;\n        }\n        if (ret <= 0) {'
+          w_old = '        ret = send(s->fd, (char *)buffer + n, length - n, 0);\n        if (ret <= 0) {'
+          w_new = '        ret = send(s->fd, (char *)buffer + n, length - n, 0);\n        if (ret < 0 && errno == EINTR) {\n            continue;\n        }\n        if (ret <= 0) {'
+          assert r_old in src2 and w_old in src2, "recv/send anchors not found in dev-tcp-remote.c"
+          p2.write_text(src2.replace(r_old, r_new, 1).replace(w_old, w_new, 1), encoding="utf-8")
           PYEOF
           grep -n "disable_reentrancy_guard" inferno/hw/usb/hcd-ehci.c
+          grep -n "EINTR" inferno/hw/usb/dev-tcp-remote.c
 
       - name: Configure and build Inferno QEMU (t8030 + companion)
         run: |
