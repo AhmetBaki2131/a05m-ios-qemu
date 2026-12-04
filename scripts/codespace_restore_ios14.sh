@@ -536,11 +536,11 @@ rm -f "$USB_SOCK"
 log "[3/5] Starting Alpine ${COMPANION_ARCH} USB-TCP companion VM (usb-ehci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
 : > "$WORK/companion.log"
 if [ "$COMPANION_ARCH" = "x86_64" ]; then
-    COMP_ACCEL="tcg"
-    [ -r /dev/kvm ] && [ -w /dev/kvm ] && COMP_ACCEL="kvm:tcg"
+    COMP_ACCEL_ARGS=(-accel tcg)
+    [ -r /dev/kvm ] && [ -w /dev/kvm ] && COMP_ACCEL_ARGS=(-accel kvm -accel tcg)
     "$QEMU_X86_BIN" \
         -M q35 \
-        -accel "$COMP_ACCEL" \
+        "${COMP_ACCEL_ARGS[@]}" \
         -smp 1 \
         -m 512M \
         -nographic \
