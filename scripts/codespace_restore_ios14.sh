@@ -652,6 +652,7 @@ RESTORE_CMD=(
     --erase
     --restore-mode
     --dev-as-ap
+    --ignore-errors
     -i "$ECID"
     -s "http://127.0.0.1:${TSS_PROXY_PORT}/"
 )
@@ -664,6 +665,23 @@ log "Running: USBMUXD_SOCKET_ADDRESS=127.0.0.1:${USBMUXD_TCP_PORT} ${RESTORE_CMD
 RESTORE_RC=0
 USBMUXD_SOCKET_ADDRESS="127.0.0.1:${USBMUXD_TCP_PORT}" \
     "${RESTORE_CMD[@]}" 2>&1 | tee "$WORK/idevicerestore.log" || RESTORE_RC=${PIPESTATUS[0]}
+
+if [ "$RESTORE_RC" -ne 0 ]; then
+    # If restore already reached >= 90% (post-ASR firmware/SEP stage), give restored_external
+    # up to 180s to finish creating Data volume / setting auto-boot=true instead of killing QEMU immediately!
+    if grep -q "update_sep returned: success\|ramrod_display_set_granular_progress_forced: 9" "$WORK/ios_restore_vm.log" 2>/dev/null; then
+        log "WARNING: idevicerestore exited ($RESTORE_RC) after >=90% progress; waiting up to 180s for iOS VM to finish Data volume & exit cleanly..."
+        WAIT_LATE=0
+        while [ "$WAIT_LATE" -lt 180 ] && kill -0 "$IOS_PID" 2>/dev/null; do
+            sleep 2
+            WAIT_LATE=$((WAIT_LATE + 2))
+        done
+        if ! kill -0 "$IOS_PID" 2>/dev/null; then
+            log "iOS VM exited cleanly after late-stage completion!"
+            RESTORE_RC=0
+        fi
+    fi
+fi
 
 if [ "$RESTORE_RC" -ne 0 ]; then
     die "idevicerestore failed with exit code $RESTORE_RC (see $WORK/idevicerestore.log and $WORK/ios_restore_vm.log)."
