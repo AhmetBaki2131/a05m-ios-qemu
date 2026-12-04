@@ -63,6 +63,19 @@ jobs:
             xargs -r sed -i -E 's|^([[:space:]]*#define[[:space:]]+ENABLE_DATA_ENCRYPTION)|// \1|'
           grep -rn "ENABLE_DATA_ENCRYPTION" inferno/hw inferno/include || true
 
+      - name: Disable EHCI MMIO reentrancy guard for usb-tcp-remote on ARM64 virt
+        run: |
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          p = Path("inferno/hw/usb/hcd-ehci.c")
+          src = p.read_text(encoding="utf-8")
+          needle = '    memory_region_init_io(&s->mem_ports, OBJECT(dev), &ehci_mmio_port_ops, s,\n                          "ports", 4 * s->portnr);'
+          assert needle in src, "usb_ehci_init anchor not found in hcd-ehci.c"
+          patch = needle + '\n    s->mem_caps.disable_reentrancy_guard = true;\n    s->mem_opreg.disable_reentrancy_guard = true;\n    s->mem_ports.disable_reentrancy_guard = true;'
+          p.write_text(src.replace(needle, patch, 1), encoding="utf-8")
+          PYEOF
+          grep -n "disable_reentrancy_guard" inferno/hw/usb/hcd-ehci.c
+
       - name: Configure and build qemu-system-aarch64 (t8030)
         run: |
           mkdir -p inferno/build

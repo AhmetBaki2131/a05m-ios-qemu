@@ -298,8 +298,8 @@ EOF
 cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
 #!/bin/sh
 set -eu
-modprobe xhci_pci 2>/dev/null || true
-modprobe xhci_hcd 2>/dev/null || true
+modprobe ehci_pci 2>/dev/null || true
+modprobe ehci_hcd 2>/dev/null || true
 apk add --no-cache usbmuxd@edgec socat usbutils >/dev/ttyAMA0 2>&1
 mkdir -p /var/run /var/lib/lockdown
 USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
@@ -424,7 +424,7 @@ wait_tcp_port 127.0.0.1 "$TSS_PORT" 15 "SimulatedSigningServer"
 # ---------------------------------------------------------------------------
 USB_SOCK="$WORK/usb.sock"
 rm -f "$USB_SOCK"
-log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (qemu-xhci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
+log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-ehci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
 : > "$WORK/companion.log"
 "$QEMU_BIN" \
     -M virt \
@@ -437,8 +437,8 @@ log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (qemu-xhci + unix:$USB_SOC
     -append "console=ttyAMA0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
     -device virtio-net-pci,netdev=net0 \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
-    -device qemu-xhci,id=xhci \
-    -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=xhci.0" \
+    -device usb-ehci,id=ehci \
+    -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=ehci.0" \
     >"$WORK/companion.log" 2>&1 &
 COMPANION_PID=$!
 
