@@ -298,8 +298,8 @@ EOF
 cat > "$OVL_TMP/etc/local.d/usbmuxd-bridge.start" <<'EOF'
 #!/bin/sh
 set -eu
-modprobe ehci_pci 2>/dev/null || true
-modprobe ehci_hcd 2>/dev/null || true
+modprobe xhci_pci 2>/dev/null || true
+modprobe xhci_hcd 2>/dev/null || true
 apk add --no-cache usbmuxd@edgec socat usbutils >/dev/ttyAMA0 2>&1
 mkdir -p /var/run /var/lib/lockdown
 USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
@@ -420,15 +420,16 @@ TSS_PID=$!
 wait_tcp_port 127.0.0.1 "$TSS_PORT" 15 "SimulatedSigningServer"
 
 # ---------------------------------------------------------------------------
-# Step 2: Start Alpine ARM64 companion VM (usb-tcp-remote server on :8030)
+# Step 2: Start Alpine ARM64 companion VM (usb-tcp-remote UNIX socket + xHCI)
 # ---------------------------------------------------------------------------
-log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-tcp-remote 127.0.0.1:${USB_TCP_PORT} -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
+USB_SOCK="$WORK/usb.sock"
+rm -f "$USB_SOCK"
+log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (qemu-xhci + unix:$USB_SOCK -> usbmuxd 127.0.0.1:${USBMUXD_TCP_PORT})..."
 : > "$WORK/companion.log"
 "$QEMU_BIN" \
     -M virt \
-    -accel tcg,thread=single \
     -cpu cortex-a57 \
-    -smp 1 \
+    -smp 2 \
     -m 1G \
     -nographic \
     -kernel "$COMPANION_DIR/vmlinuz-lts" \
@@ -436,13 +437,26 @@ log "[3/5] Starting Alpine ARM64 USB-TCP companion VM (usb-tcp-remote 127.0.0.1:
     -append "console=ttyAMA0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/${ALPINE_VER}/main modloop=http://10.0.2.2:${HTTP_PORT}/modloop-lts apkovl=http://10.0.2.2:${HTTP_PORT}/usbmuxd.apkovl.tar.gz" \
     -device virtio-net-pci,netdev=net0 \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${USBMUXD_TCP_PORT}-:27015" \
-    -device usb-ehci,id=ehci \
-    -device "usb-tcp-remote,conn-type=ipv4,conn-addr=127.0.0.1,conn-port=${USB_TCP_PORT},bus=ehci.0" \
+    -device qemu-xhci,id=xhci \
+    -device "usb-tcp-remote,conn-type=unix,conn-addr=${USB_SOCK},bus=xhci.0" \
     >"$WORK/companion.log" 2>&1 &
 COMPANION_PID=$!
 
-# Check /proc/net/tcp without connecting so usb-tcp-remote does not see a spurious attach/detach
-wait_tcp_listen "$USB_TCP_PORT" 30 "usb-tcp-remote listener"
+# Wait for UNIX socket without connecting so usb-tcp-remote does not see a spurious attach/detach
+SOCK_WAIT=0
+while [ "$SOCK_WAIT" -lt 30 ]; do
+    if ! kill -0 "$COMPANION_PID" 2>/dev/null; then
+        tail -n 40 "$WORK/companion.log" >&2 || true
+        die "Companion VM exited unexpectedly while creating $USB_SOCK."
+    fi
+    if [ -S "$USB_SOCK" ]; then
+        log "usb-tcp-remote listening on unix:${USB_SOCK}."
+        break
+    fi
+    sleep 1
+    SOCK_WAIT=$((SOCK_WAIT + 1))
+done
+[ -S "$USB_SOCK" ] || die "Timed out waiting for usb-tcp-remote socket $USB_SOCK."
 
 log "Waiting for companion VM usbmuxd bridge (USBMUXD_BRIDGE_READY)..."
 ELAPSED=0
@@ -467,15 +481,15 @@ grep -q "USBMUXD_BRIDGE_READY" "$WORK/companion.log" 2>/dev/null \
 # ---------------------------------------------------------------------------
 # Step 3: Boot Inferno t8030 iOS 14.0 in --restore mode attached to USB-TCP
 # ---------------------------------------------------------------------------
-log "[4/5] Booting Inferno t8030 iOS 14.0 (--restore) with USB-TCP -> 127.0.0.1:${USB_TCP_PORT}..."
+log "[4/5] Booting Inferno t8030 iOS 14.0 (--restore) with USB-TCP -> unix:${USB_SOCK}..."
 : > "$WORK/ios_restore_vm.log"
 QEMU_BIN="$QEMU_BIN" \
 IOS_RAM="$IOS_RAM" \
 IOS_SMP="$IOS_SMP" \
 ECID="$ECID" \
-USB_CONN_TYPE="ipv4" \
-USB_CONN_ADDR="127.0.0.1" \
-USB_CONN_PORT="$USB_TCP_PORT" \
+USB_CONN_TYPE="unix" \
+USB_CONN_ADDR="$USB_SOCK" \
+USB_CONN_PORT="" \
 bash "$ROOT_DIR/scripts/boot_ios14_vnc.sh" --restore "$WORK" \
     >"$WORK/ios_restore_vm.log" 2>&1 &
 IOS_PID=$!
