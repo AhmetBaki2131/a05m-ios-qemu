@@ -31,7 +31,14 @@ jobs:
       - name: Clone ChefKissInc/QEMUAppleSilicon (Inferno)
         run: |
           git clone --depth=1 https://github.com/ChefKissInc/QEMUAppleSilicon.git inferno
+          git -C inferno fetch --depth=1 origin cc4302a99167abec69b714cfd00c38caece7e7de
+          git -C inferno checkout --detach cc4302a99167abec69b714cfd00c38caece7e7de
           git -C inferno submodule update --init --recursive --depth=1
+
+      - name: Apply experimental simulated SEP init patch
+        run: |
+          git -C inferno apply --check ../repo/patches/inferno-sep-sim-init.patch
+          git -C inferno apply ../repo/patches/inferno-sep-sim-init.patch
 
       - name: Install build dependencies
         run: |

@@ -1,0 +1,70 @@
+diff --git a/hw/arm/apple-silicon/sep-sim.c b/hw/arm/apple-silicon/sep-sim.c
+index 5b4b7d1..8adb38f 100644
+--- a/hw/arm/apple-silicon/sep-sim.c
++++ b/hw/arm/apple-silicon/sep-sim.c
+@@ -687,6 +687,65 @@ static void apple_sep_sim_handle_keystore_msg(AppleSEPSimState *s,
+ #endif
+ 
+     switch (msg_code) {
++    case 0x4D: { /* GET_CAPABILITIES */
++        qemu_log_mask(LOG_GUEST_ERROR,
++                      "SEP KeyStore // Get Capabilities (simulated v1)\n");
++        const uint32_t resp_size = KEYSTORE_IPC_HEADER_SIZE + 16;
++        uint8_t *resp_buf = g_new0(uint8_t, resp_size);
++        KeystoreIPCHeader *resp_hdr = (KeystoreIPCHeader *)resp_buf;
++        resp_hdr->header_body_size = KEYSTORE_IPC_HEADER_SIZE - 4;
++        resp_hdr->ipc_version = KEYSTORE_IPC_VERSION_1;
++        resp_hdr->time_msecs = msg_hdr->time_msecs;
++        resp_hdr->id = msg_hdr->id;
++        resp_hdr->proc_uid = msg_hdr->proc_uid;
++        resp_hdr->audit_session_id = msg_hdr->audit_session_id;
++        memcpy(resp_hdr->ipc_digest, msg_hdr->ipc_digest,
++               sizeof(resp_hdr->ipc_digest));
++        uint32_t *body = (uint32_t *)(resp_hdr + 1);
++        body[0] = 0; /* response version */
++        body[1] = 1; /* capability word, low 32 bits: IPC v1 */
++        body[2] = 0; /* capability word, high 32 bits */
++        body[3] = 0; /* empty blob length */
++        apple_sep_sim_keystore_send_ipc_resp(s, msg, resp_buf, resp_size);
++        g_free(resp_buf);
++        break;
++    }
++    case 0x2A: { /* SET_ENV */
++        qemu_log_mask(LOG_GUEST_ERROR, "SEP KeyStore // Set Environment\n");
++        const uint32_t resp_size = KEYSTORE_IPC_HEADER_SIZE + 4;
++        uint8_t *resp_buf = g_new0(uint8_t, resp_size);
++        KeystoreIPCHeader *resp_hdr = (KeystoreIPCHeader *)resp_buf;
++        resp_hdr->header_body_size = KEYSTORE_IPC_HEADER_SIZE - 4;
++        resp_hdr->ipc_version = KEYSTORE_IPC_VERSION_1;
++        resp_hdr->time_msecs = msg_hdr->time_msecs;
++        resp_hdr->id = msg_hdr->id;
++        resp_hdr->proc_uid = msg_hdr->proc_uid;
++        resp_hdr->audit_session_id = msg_hdr->audit_session_id;
++        memcpy(resp_hdr->ipc_digest, msg_hdr->ipc_digest,
++               sizeof(resp_hdr->ipc_digest));
++        /* The four-byte zero response acknowledges the environment. */
++        apple_sep_sim_keystore_send_ipc_resp(s, msg, resp_buf, resp_size);
++        g_free(resp_buf);
++        break;
++    }
++    case 0x22: { /* PERFORM_OPERATION: identify the refkey sub-operation */
++        uint32_t version = 0;
++        uint64_t operation = 0;
++        if (msg->size >= KEYSTORE_IPC_HEADER_SIZE + 12) {
++            memcpy(&version, msg_buf + KEYSTORE_IPC_HEADER_SIZE, 4);
++            memcpy(&operation, msg_buf + KEYSTORE_IPC_HEADER_SIZE + 4, 8);
++        }
++        qemu_log_mask(LOG_GUEST_ERROR,
++                      "SEP KeyStore // Perform Operation: size=%u version=%u operation=0x%" PRIx64 "\n",
++                      msg->size, version, operation);
++        /* Do not fabricate a key or acknowledge an unimplemented crypto op. */
++        dma_memory_write(s->dma_as, s->ool_state[EP_KEYSTORE].out_addr,
++                         msg_buf, msg->size, MEMTXATTRS_UNSPECIFIED);
++        apple_sep_sim_send_message(s, msg->ep,
++                                   msg->tag | KEYSTORE_MSG_TAG_REPLY, msg->id,
++                                   0, (uint32_t)msg->size << 16);
++        break;
++    }
+     case 0x01: {
+         qemu_log_mask(LOG_GUEST_ERROR, "SEP KeyStore // Create Keybag\n");
+ 
