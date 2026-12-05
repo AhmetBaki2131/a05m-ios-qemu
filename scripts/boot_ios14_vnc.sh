@@ -281,7 +281,7 @@ fi
 # Verified XNU boot-args for Inferno t8030.
 # Note: Do NOT add rd=md0 here; t8030.c:578 automatically prepends
 # "-restore rd=md0 nand-enable-reformat=1 " when auto-boot is false.
-DEFAULT_BOOT_ARGS="tlto_us=-1 mtxspin=-1 agm-genuine=1 agm-authentic=1 agm-trusted=1 serial=3 wdt=-1 -vm_compressor_wk_sw -v"
+DEFAULT_BOOT_ARGS="tlto_us=-1 mtxspin=-1 agm-genuine=1 agm-authentic=1 agm-trusted=1 serial=3 wdt=-1 -vm_compressor_wk_sw"
 BOOT_ARGS="${BOOT_ARGS:-$DEFAULT_BOOT_ARGS}"
 
 EXTRA_ARGS=()
