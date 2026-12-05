@@ -1,8 +1,8 @@
 diff --git a/hw/arm/apple-silicon/sep-sim.c b/hw/arm/apple-silicon/sep-sim.c
-index 5b4b7d1..8adb38f 100644
+index 5b4b7d1..30893a8 100644
 --- a/hw/arm/apple-silicon/sep-sim.c
 +++ b/hw/arm/apple-silicon/sep-sim.c
-@@ -687,6 +687,65 @@ static void apple_sep_sim_handle_keystore_msg(AppleSEPSimState *s,
+@@ -687,6 +687,64 @@ static void apple_sep_sim_handle_keystore_msg(AppleSEPSimState *s,
  #endif
  
      switch (msg_code) {
@@ -48,15 +48,14 @@ index 5b4b7d1..8adb38f 100644
 +        break;
 +    }
 +    case 0x22: { /* PERFORM_OPERATION: identify the refkey sub-operation */
-+        uint32_t version = 0;
-+        uint64_t operation = 0;
-+        if (msg->size >= KEYSTORE_IPC_HEADER_SIZE + 12) {
-+            memcpy(&version, msg_buf + KEYSTORE_IPC_HEADER_SIZE, 4);
-+            memcpy(&operation, msg_buf + KEYSTORE_IPC_HEADER_SIZE + 4, 8);
++        uint32_t words[4] = { 0 };
++        if (msg->size >= KEYSTORE_IPC_HEADER_SIZE + sizeof(words)) {
++            memcpy(words, msg_buf + KEYSTORE_IPC_HEADER_SIZE,
++                   sizeof(words));
 +        }
 +        qemu_log_mask(LOG_GUEST_ERROR,
-+                      "SEP KeyStore // Perform Operation: size=%u version=%u operation=0x%" PRIx64 "\n",
-+                      msg->size, version, operation);
++                      "SEP KeyStore // Perform Operation: size=%u body_words=%08x,%08x,%08x,%08x\n",
++                      msg->size, words[0], words[1], words[2], words[3]);
 +        /* Do not fabricate a key or acknowledge an unimplemented crypto op. */
 +        dma_memory_write(s->dma_as, s->ool_state[EP_KEYSTORE].out_addr,
 +                         msg_buf, msg->size, MEMTXATTRS_UNSPECIFIED);
