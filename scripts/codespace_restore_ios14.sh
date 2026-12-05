@@ -358,13 +358,13 @@ modprobe ehci_pci 2>/dev/null || true
 modprobe ehci_hcd 2>/dev/null || true
 apk add --no-cache usbmuxd@edgec socat usbutils >/dev/console 2>&1
 mkdir -p /var/run /var/lib/lockdown
-USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -v -p -U root >/var/log/usbmuxd.log 2>&1 &
+USBMUXD_DEFAULT_DEVICE_MODE=3 usbmuxd -f -p -U root >/dev/null 2>&1 &
 i=0
 while [ ! -S /var/run/usbmuxd ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
 done
-socat TCP-LISTEN:27015,reuseaddr,fork UNIX-CONNECT:/var/run/usbmuxd >/var/log/socat.log 2>&1 &
+socat TCP-LISTEN:27015,reuseaddr,fork UNIX-CONNECT:/var/run/usbmuxd >/dev/null 2>&1 &
 echo "USBMUXD_BRIDGE_READY" >/dev/console
 EOF
 chmod +x "$OVL_TMP/etc/local.d/usbmuxd-bridge.start"
